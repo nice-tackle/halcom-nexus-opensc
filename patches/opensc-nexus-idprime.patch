@@ -1,0 +1,322 @@
+diff --git a/src/libopensc/Makefile.am b/src/libopensc/Makefile.am
+index 3646487b8..b8fe799ad 100644
+--- a/src/libopensc/Makefile.am
++++ b/src/libopensc/Makefile.am
+@@ -49,7 +49,7 @@ libopensc_la_SOURCES_BASE = \
+ 	card-iasecc.c iasecc-sdo.c iasecc-sm.c card-sc-hsm.c \
+ 	card-dnie.c cwa14890.c cwa-dnie.c \
+ 	card-isoApplet.c card-masktech.c card-gids.c card-jpki.c \
+-	card-npa.c card-esteid2018.c card-esteid2025.c card-idprime.c \
++	card-npa.c card-esteid2018.c card-esteid2025.c card-idprime.c card-nexus.c \
+ 	card-edo.c card-nqApplet.c card-skeid.c card-eoi.c card-dtrust.c \
+ 	card-lteid.c card-srbeid.c card-cedulauy.c \
+ 	\
+@@ -131,7 +131,7 @@ TIDY_FILES = \
+ 	card-iasecc.c iasecc-sdo.c iasecc-sm.c card-sc-hsm.c \
+ 	cwa14890.c cwa-dnie.c \
+ 	card-isoApplet.c card-masktech.c card-jpki.c \
+-	card-npa.c card-esteid2018.c card-idprime.c \
++	card-npa.c card-esteid2018.c card-idprime.c card-nexus.c \
+ 	card-edo.c card-nqApplet.c card-skeid.c card-eoi.c card-dtrust.c \
+ 	card-lteid.c card-srbeid.c card-cedulauy.c \
+ 	\
+diff --git a/src/libopensc/Makefile.mak b/src/libopensc/Makefile.mak
+index 6e7be9ab0..4c59b04bb 100644
+--- a/src/libopensc/Makefile.mak
++++ b/src/libopensc/Makefile.mak
+@@ -27,7 +27,7 @@ OBJECTS			= \
+ 	card-iasecc.obj iasecc-sdo.obj iasecc-sm.obj cwa-dnie.obj cwa14890.obj \
+ 	card-sc-hsm.obj card-dnie.obj card-isoApplet.obj pkcs15-coolkey.obj \
+ 	card-masktech.obj card-gids.obj card-jpki.obj \
+-	card-npa.obj card-esteid2018.obj card-esteid2025.obj card-idprime.obj \
++	card-npa.obj card-esteid2018.obj card-esteid2025.obj card-idprime.obj card-nexus.obj \
+ 	card-edo.obj card-nqApplet.obj card-skeid.obj card-eoi.obj card-dtrust.obj \
+ 	card-lteid.obj card-srbeid.obj card-cedulauy.obj \
+ 	\
+diff --git a/src/libopensc/cards.h b/src/libopensc/cards.h
+index 0f11cb452..86599ebc1 100644
+--- a/src/libopensc/cards.h
++++ b/src/libopensc/cards.h
+@@ -290,6 +290,9 @@ enum {
+ 
+ 	/* Uruguayan eID card (cedula de identidad) */
+ 	SC_CARD_TYPE_CEDULAUY = 45000,
++
++	/* Nexus/Halcom PKCS#15 applet on IDPrime MD940 hardware */
++	SC_CARD_TYPE_NEXUS_IDPRIME_940 = 46000,
+ };
+ 
+ extern sc_card_driver_t *sc_get_default_driver(void);
+@@ -337,6 +340,7 @@ extern sc_card_driver_t *sc_get_dtrust_driver(void);
+ extern sc_card_driver_t *sc_get_lteid_driver(void);
+ extern sc_card_driver_t *sc_get_srbeid_driver(void);
+ extern sc_card_driver_t *sc_get_cedulauy_driver(void);
++extern sc_card_driver_t *sc_get_nexus_driver(void);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/src/libopensc/ctx.c b/src/libopensc/ctx.c
+index 42883cd6b..d739aa4bb 100644
+--- a/src/libopensc/ctx.c
++++ b/src/libopensc/ctx.c
+@@ -134,6 +134,9 @@ static const struct _sc_driver_entry internal_card_drivers[] = {
+ 	{ "dnie",       (void *(*)(void)) sc_get_dnie_driver },
+ #endif
+ 	{ "masktech",	(void *(*)(void)) sc_get_masktech_driver },
++	/* The Nexus/Halcom token shares its ATR family with other IAS Classic
++	 * cards, so its exact ATR match must precede those broader drivers. */
++	{ "nexus",	(void *(*)(void)) sc_get_nexus_driver },
+ 	{ "idprime",	(void *(*)(void)) sc_get_idprime_driver },
+ 	{ "cedulauy",	(void *(*)(void)) sc_get_cedulauy_driver },
+ #if defined(ENABLE_SM) && defined(ENABLE_OPENPACE)
+diff --git a/src/libopensc/card-nexus.c b/src/libopensc/card-nexus.c
+new file mode 100644
+index 000000000..249faaa5e
+--- /dev/null
++++ b/src/libopensc/card-nexus.c
+@@ -0,0 +1,245 @@
++/*
++ * card-nexus.c: Support for the Nexus/Halcom PKCS#15 applet
++ *
++ * Copyright (C) 2026 OpenSC Nexus applet contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ *
++ * Certain IDPrime MD940 tokens used with Nexus Personal middleware expose a
++ * Nexus PKCS#15 application instead of the standard Thales IDPrime
++ * application.  The PKCS#15 filesystem becomes available after selecting the
++ * application below; file access and PIN operations then use OpenSC's generic
++ * ISO 7816 implementation.
++ */
++
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include <string.h>
++
++#include "internal.h"
++
++// clang-format off
++static const struct sc_atr_table nexus_atrs[] = {
++	{ "3B:7F:96:00:00:80:31:80:65:B0:85:59:56:FB:12:02:C1:82:90:00",
++	  NULL, "Nexus/Halcom IDPrime MD940 PKCS#15 token",
++	  SC_CARD_TYPE_NEXUS_IDPRIME_940, 0, NULL },
++	{ NULL, NULL, NULL, 0, 0, NULL }
++};
++// clang-format on
++
++/* Nexus PKCS#15 application identifier used by the supported card profile. */
++static const unsigned char nexus_aid[] = {
++	0xA0, 0x00, 0x00, 0x00, 0x41, 0x49, 0x44,
++	0x4E, 0x58, 0x50, 0x15, 0x4E, 0x47};
++
++static const struct sc_card_operations *iso_ops = NULL;
++static struct sc_card_operations nexus_ops;
++
++static struct sc_card_driver nexus_drv = {
++	"Nexus/Halcom PKCS#15 applet",
++	"nexus",
++	&nexus_ops,
++	NULL, 0, NULL
++};
++
++static int
++nexus_select_app(struct sc_card *card)
++{
++	struct sc_apdu apdu;
++	unsigned char response[SC_MAX_APDU_RESP_SIZE];
++	int r;
++
++	LOG_FUNC_CALLED(card->ctx);
++
++	sc_format_apdu_ex(&apdu, card->cla, 0xA4, 0x04, 0x00,
++			nexus_aid, sizeof nexus_aid, response, sizeof response);
++	r = sc_transmit_apdu(card, &apdu);
++	LOG_TEST_RET(card->ctx, r, "Cannot transmit Nexus application selection");
++	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
++	LOG_TEST_RET(card->ctx, r, "Cannot select Nexus application");
++
++	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
++}
++
++static int
++nexus_match_card(struct sc_card *card)
++{
++	int i = _sc_match_atr(card, nexus_atrs, &card->type);
++
++	if (i < 0)
++		return 0;
++	card->name = nexus_atrs[i].name;
++	return 1;
++}
++
++static int
++nexus_init(struct sc_card *card)
++{
++	unsigned long flags;
++	int r;
++
++	LOG_FUNC_CALLED(card->ctx);
++
++	r = nexus_select_app(card);
++	LOG_TEST_RET(card->ctx, r, "Cannot select Nexus application");
++
++	/* Both keys described by PrKDF on the observed token are RSA-2048.  Its
++	 * cryptographic engine uses the Gemalto/IDPrime two-step hash-and-sign
++	 * protocol even though the surrounding filesystem is Nexus PKCS#15. */
++	flags = SC_ALGORITHM_RSA_PAD_PKCS1
++		| SC_ALGORITHM_RSA_PAD_PSS
++		| SC_ALGORITHM_RSA_HASH_SHA256
++		| SC_ALGORITHM_RSA_HASH_SHA384
++		| SC_ALGORITHM_RSA_HASH_SHA512
++		| SC_ALGORITHM_MGF1_SHA256
++		| SC_ALGORITHM_MGF1_SHA384
++		| SC_ALGORITHM_MGF1_SHA512;
++	r = _sc_card_add_rsa_alg(card, 2048, flags, 0);
++
++	LOG_FUNC_RETURN(card->ctx, r);
++}
++
++static int
++nexus_set_security_env(struct sc_card *card,
++		const struct sc_security_env *env, int se_num)
++{
++	struct sc_security_env new_env;
++
++	if (card == NULL || env == NULL)
++		return SC_ERROR_INVALID_ARGUMENTS;
++	if (env->operation != SC_SEC_OPERATION_SIGN ||
++			env->algorithm != SC_ALGORITHM_RSA)
++		return SC_ERROR_NOT_SUPPORTED;
++
++	LOG_FUNC_CALLED(card->ctx);
++
++	/* The applet requires the same algorithm references as IDPrime cards.
++	 * PKCS#1 v1.5: SHA-256/384/512 = 42/52/62.
++	 * RSA-PSS:     MGF1-SHA-256/384/512 = 45/55/65. */
++	new_env = *env;
++	new_env.flags |= SC_SEC_ENV_ALG_REF_PRESENT;
++	if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PSS) {
++		if (env->algorithm_flags & SC_ALGORITHM_MGF1_SHA256)
++			new_env.algorithm_ref = 0x45;
++		else if (env->algorithm_flags & SC_ALGORITHM_MGF1_SHA384)
++			new_env.algorithm_ref = 0x55;
++		else if (env->algorithm_flags & SC_ALGORITHM_MGF1_SHA512)
++			new_env.algorithm_ref = 0x65;
++		else
++			return SC_ERROR_NOT_SUPPORTED;
++	} else if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01) {
++		if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA256)
++			new_env.algorithm_ref = 0x42;
++		else if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA384)
++			new_env.algorithm_ref = 0x52;
++		else if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA512)
++			new_env.algorithm_ref = 0x62;
++		else
++			return SC_ERROR_NOT_SUPPORTED;
++	} else {
++		return SC_ERROR_NOT_SUPPORTED;
++	}
++
++	LOG_FUNC_RETURN(card->ctx,
++		iso_ops->set_security_env(card, &new_env, se_num));
++}
++
++static int
++nexus_compute_signature(struct sc_card *card, const unsigned char *data,
++		size_t datalen, unsigned char *out, size_t outlen)
++{
++	struct sc_apdu apdu;
++	unsigned char request[128];
++	unsigned char response[SC_MAX_APDU_RESP_SIZE];
++	int r;
++
++	if (card == NULL || data == NULL || out == NULL)
++		return SC_ERROR_INVALID_ARGUMENTS;
++	if (datalen + 2 > sizeof request)
++		return SC_ERROR_INVALID_DATA;
++
++	LOG_FUNC_CALLED(card->ctx);
++
++	/* First load the already-computed digest.  Tag 0x90 identifies a hash
++	 * value; the applet echoes it on success. */
++	request[0] = 0x90;
++	request[1] = (unsigned char)datalen;
++	memcpy(request + 2, data, datalen);
++
++	sc_format_apdu(card, &apdu, SC_APDU_CASE_4, 0x2A, 0x90, 0xA0);
++	apdu.data = request;
++	apdu.lc = datalen + 2;
++	apdu.datalen = datalen + 2;
++	apdu.resp = response;
++	apdu.resplen = sizeof response;
++	apdu.le = datalen;
++
++	r = sc_transmit_apdu(card, &apdu);
++	LOG_TEST_RET(card->ctx, r, "Cannot load digest for Nexus signature");
++	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
++	LOG_TEST_RET(card->ctx, r, "Nexus digest loading failed");
++	if (apdu.resplen != datalen || memcmp(response, data, datalen) != 0)
++		LOG_FUNC_RETURN(card->ctx, SC_ERROR_UNKNOWN_DATA_RECEIVED);
++
++	/* Then request the RSA signature over the previously loaded digest. */
++	sc_format_apdu(card, &apdu, SC_APDU_CASE_2, 0x2A, 0x9E, 0x9A);
++	apdu.resp = out;
++	apdu.resplen = outlen;
++	apdu.le = outlen;
++	iso7816_fixup_transceive_length(card, &apdu);
++
++	r = sc_transmit_apdu(card, &apdu);
++	LOG_TEST_RET(card->ctx, r, "Cannot retrieve Nexus signature");
++	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
++	LOG_TEST_RET(card->ctx, r, "Nexus signature operation failed");
++
++	LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
++}
++
++static int
++nexus_card_reader_lock_obtained(struct sc_card *card, int was_reset)
++{
++	if (was_reset)
++		LOG_FUNC_RETURN(card->ctx, nexus_select_app(card));
++	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
++}
++
++static int
++nexus_logout(struct sc_card *card)
++{
++	/* Selecting the application again clears its security state. */
++	LOG_FUNC_RETURN(card->ctx, nexus_select_app(card));
++}
++
++struct sc_card_driver *
++sc_get_nexus_driver(void)
++{
++	struct sc_card_driver *iso_drv = sc_get_iso7816_driver();
++
++	if (iso_ops == NULL)
++		iso_ops = iso_drv->ops;
++
++	nexus_ops = *iso_ops;
++	nexus_ops.match_card = nexus_match_card;
++	nexus_ops.init = nexus_init;
++	nexus_ops.set_security_env = nexus_set_security_env;
++	nexus_ops.compute_signature = nexus_compute_signature;
++	nexus_ops.card_reader_lock_obtained = nexus_card_reader_lock_obtained;
++	nexus_ops.logout = nexus_logout;
++
++	return &nexus_drv;
++}

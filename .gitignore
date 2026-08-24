@@ -1,0 +1,39 @@
+# Local OpenSC source, build, and installation trees
+.build/
+dist/
+opensc-upstream/
+opensc-local/
+.deps/
+
+# Generated build files
+autom4te.cache/
+build-local/
+config.log
+config.status
+libtool
+
+# Diagnostics and captures must never be committed
+*.log
+*.pcap
+*.pcapng
+*netlog*.json
+
+# Certificates, private-key containers, and signing output
+*.cer
+*.crt
+*.csr
+*.der
+*.key
+*.p12
+*.pem
+*.pfx
+*.sig
+
+# Editor, language, and crash artifacts
+.env
+.idea/
+.vscode/
+__pycache__/
+*.py[cod]
+core
+core.*
