@@ -70,7 +70,8 @@ leaves the token.
 - `build-local.sh` — fetches the pinned OpenSC revision, applies the patch,
   builds it, and installs it under `dist/opensc`.
 - `register-user.sh` — registers the resulting PKCS#11 module for p11-kit and
-  the Chromium NSS Shared DB.
+  the Chromium NSS Shared DB while preventing duplicate stock/patched OpenSC
+  registrations.
 - `verify-native.sh` — performs non-secret discovery checks and an optional
   on-card signature test.
 
@@ -168,7 +169,10 @@ For conventional, non-sandboxed Linux packages running under the same user,
 one NSS registration is normally sufficient for Chrome, Chromium, and Brave.
 The script detects the current Chromium NSS location, preserves the original
 `pkcs11.txt` once, and refuses to modify the database while one of those
-browsers is running.
+browsers is running. It also installs a per-user p11-kit override and removes
+other direct OpenSC entries from the Chromium NSS database. This ensures that
+the stock and patched OpenSC libraries do not both operate the same card. The
+local build is a complete OpenSC build; it is not only the Nexus card driver.
 
 You can confirm registration with:
 
@@ -221,6 +225,13 @@ modutil -dbdir "sql:/absolute/path/to/firefox/profile" \
 
 Do not register the same module twice in one Firefox profile.
 
+The card's selected application and authenticated state are shared below the
+browser level. A different process that loads a second, stock OpenSC module can
+therefore disturb a Firefox login even though Firefox itself has only the
+patched module registered. Run `./register-user.sh`, fully restart applications
+that use Chromium internally, and keep only the patched OpenSC module active
+for this reader.
+
 ## Troubleshooting
 
 ### No reader in `pcsc_scan`
@@ -246,6 +257,33 @@ Check that the browser has loaded
 browsers need the NSS registration described above; Firefox needs separate
 per-profile registration.
 
+### PIN is accepted but the TLS handshake stalls or times out
+
+Check for two OpenSC builds managing the same reader:
+
+```bash
+p11-kit list-modules
+
+NSS_DB=${HOME}/.pki/nssdb
+test -d "$NSS_DB" || NSS_DB="${XDG_DATA_HOME:-$HOME/.local/share}/pki/nssdb"
+modutil -dbdir "sql:$NSS_DB" -list
+```
+
+There should be only one OpenSC module for this card, and its library must be
+the locally built `dist/opensc/lib/opensc-pkcs11.so`. Fully quit Firefox,
+Chrome/Chromium/Brave, and applications with embedded Chromium before changing
+module registration, then run `./register-user.sh` and reopen them.
+
+### Login pauses before asking for the PIN, then succeeds
+
+This is different from a signing failure. Normal browser tabs share their
+network connections and TLS session state, so opening a new tab after logout
+does not necessarily start a fresh client-authentication handshake immediately.
+If the PIN prompt eventually appears and login succeeds, the PKCS#11 signing
+path is working. Wait for the prompt, or use a private window or a full browser
+restart when a fresh network context is required. A driver failure occurs after
+the PIN prompt and normally ends with a TLS signature error or timeout.
+
 ### PIN failures
 
 Stop after an unexpected PIN failure. Repeated incorrect attempts can block the
@@ -255,8 +293,14 @@ card. This project does not reset, unblock, store, or recover PINs.
 
 This project does not replace the distribution OpenSC package. To unregister
 the module, close the affected applications, remove
-`~/.config/pkcs11/modules/opensc-nexus-idprime.module`, and delete
+`~/.config/pkcs11/modules/opensc-pkcs11.module`, and delete
 `OpenSC Nexus IDPrime` from the relevant NSS database with `modutil`.
+
+Removing the per-user p11-kit file exposes the distribution's system OpenSC
+definition again. The registration script preserves the previous files as
+`opensc-pkcs11.module.before-opensc-nexus` and
+`pkcs11.txt.before-opensc-nexus`; use those backups as a reference if other
+custom PKCS#11 registrations must be restored.
 
 The generated `.build` and `dist` directories can then be removed without
 affecting the system OpenSC installation.

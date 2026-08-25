@@ -16,6 +16,9 @@ libtool
 *.log
 *.pcap
 *.pcapng
+*.cap
+*.har
+*.trace
 *netlog*.json
 
 # Certificates, private-key containers, and signing output
@@ -24,16 +27,47 @@ libtool
 *.csr
 *.der
 *.key
+*.keystore
+*.jks
 *.p12
+*.p7b
+*.p7c
 *.pem
 *.pfx
+*.pin
+*.pkcs12
 *.sig
+
+# Browser/NSS databases can contain certificate and account metadata
+cert8.db*
+cert9.db*
+key3.db*
+key4.db*
+secmod.db*
+pkcs11.txt
+pkcs11.txt.*
+opensc-pkcs11.module.before-opensc-nexus
+
+# Virtual machines and captures used during reverse engineering
+*.ova
+*.ovf
+*.vdi
+*.vhd
+*.vhdx
+*.vmdk
+*.usbmon
 
 # Editor, language, and crash artifacts
 .env
+.env.*
+*.env
+*.env.*
+!.env.example
+!*.env.example
 .idea/
 .vscode/
 __pycache__/
 *.py[cod]
+*.dmp
 core
 core.*
